@@ -1,0 +1,75 @@
+name: MLflow Project CI/CD
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  MLFLOW_TRACKING_URI: file://${{ github.workspace }}/mlruns
+
+jobs:
+  train-and-build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Run actions/checkout@v4
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12.7
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.7"
+
+      - name: Check Env
+        run: |
+          python --version
+          pip --version
+          docker --version
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install mlflow==2.19.0 pandas numpy scikit-learn matplotlib
+
+      - name: Run mlflow project
+        run: |
+          mlflow run MLProject --env-manager=local --experiment-name "Predictive_Maintenance_CI"
+
+      - name: Get latest MLflow run_id
+        id: get_run
+        run: |
+          RUN_ID=$(python -c "
+          import mlflow
+          exp = mlflow.get_experiment_by_name('Predictive_Maintenance_CI')
+          runs = mlflow.search_runs(experiment_ids=[exp.experiment_id], order_by=['start_time DESC'], max_results=1)
+          print(runs.iloc[0]['run_id'])
+          ")
+          echo "Latest RUN_ID: $RUN_ID"
+          echo "run_id=$RUN_ID" >> $GITHUB_OUTPUT
+
+      - name: Upload to GitHub
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-model-artifacts
+          path: mlruns/
+
+      - name: Build Docker Model
+        run: |
+          mlflow models build-docker \
+            -m "runs:/${{ steps.get_run.outputs.run_id }}/model" \
+            -n "predictive-maintenance:latest"
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Tag Docker Image
+        run: |
+          docker tag predictive-maintenance:latest ${{ secrets.DOCKER_USERNAME }}/predictive-maintenance:latest
+
+      - name: Push Docker Image
+        run: |
+          docker push ${{ secrets.DOCKER_USERNAME }}/predictive-maintenance:latest
